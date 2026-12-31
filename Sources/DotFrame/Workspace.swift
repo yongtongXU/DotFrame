@@ -54,7 +54,8 @@ struct Scrubber: View {
     var body: some View {
         GeometryReader { proxy in
             let width = max(proxy.size.width-12,1)
-            let fraction = min(1,max(0,(value-limits.lowerBound)/(limits.upperBound-limits.lowerBound)))
+            let span = limits.upperBound - limits.lowerBound
+            let fraction = span > 0 ? min(1,max(0,(value-limits.lowerBound)/span)) : 0
             ZStack(alignment:.leading) {
                 Capsule().fill(Color(rgb:0x40454D)).frame(height:4)
                 Capsule().fill(Color.dfAccent).frame(width:width*fraction+6,height:4)
@@ -83,6 +84,55 @@ struct Scrubber: View {
     }
 }
 
+private struct TextInputSheet: View {
+    @ObservedObject var model: Studio
+    @State var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:16) {
+            Label(model.isText ? "编辑文本" : "输入文本", systemImage:"square.and.pencil")
+                .font(.system(size:17,weight:.semibold)).foregroundStyle(Color.dfText)
+            TextEditor(text:$text)
+                .focused($focused)
+                .font(.system(size:18))
+                .scrollContentBackground(.hidden)
+                .padding(12).frame(height:158)
+                .background(Color.dfBase,in:RoundedRectangle(cornerRadius:10))
+                .overlay(alignment:.topLeading) {
+                    if text.isEmpty {
+                        Text("输入文字，例如「你好，DotFrame」")
+                            .font(.system(size:18)).foregroundStyle(Color.dfDim)
+                            .padding(.horizontal,17).padding(.vertical,12)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay { RoundedRectangle(cornerRadius:10).strokeBorder(focused ? Color.dfAccent : Color.dfLine) }
+                .accessibilityLabel("要转换的文本")
+                .onChange(of:text) { model.textError = nil }
+            if let error = model.textError {
+                Text(error).font(.callout).foregroundStyle(.orange)
+            }
+            HStack(spacing:12) {
+                Text("回车换行，⌘↩ 生成").font(.callout).foregroundStyle(Color.dfDim)
+                Spacer()
+                Button("取消") { model.editingText = false }
+                    .buttonStyle(ToolButton(quiet:true)).keyboardShortcut(.cancelAction)
+                Button(model.loading ? "生成中…" : "生成字符画") { model.openText(text) }
+                    .buttonStyle(ToolButton(primary:true))
+                    .disabled(text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    .keyboardShortcut(.return,modifiers:.command)
+            }
+        }
+        .padding(24).frame(width:490)
+        .background(Color.dfPanel)
+        .disabled(model.loading)
+        .interactiveDismissDisabled(model.loading)
+        .onAppear { focused = true }
+        .onDisappear { model.textError = nil }
+    }
+}
+
 struct Workspace: View {
     @ObservedObject var model: Studio
     @State private var targeted = false
@@ -94,12 +144,12 @@ struct Workspace: View {
             Rectangle().fill(Color.dfLine).frame(width:1,height:20).padding(.horizontal,6)
             Menu {
                 Button("招手猫 · 示例视频") { model.open(Studio.sample(true)) }
-                Button("参考图 · 点阵截图") { model.open(Studio.sample(false)) }
+                Button("哔哩哔哩 2233 · 参考图") { model.open(Studio.sample(false)) }
                 Divider()
                 Button("选择其他文件…") { model.choose() }
             } label: {
                 HStack(spacing:7) {
-                    Image(systemName:model.isMovie ? "film":"photo")
+                    Image(systemName:model.isText ? "text.alignleft" : (model.isMovie ? "film":"photo"))
                     Text(model.title).lineLimit(1).truncationMode(.middle)
                     Image(systemName:"chevron.down").font(.system(size:10,weight:.bold))
                 }.foregroundStyle(Color.dfDim).font(.system(size:13,weight:.medium))
@@ -108,8 +158,14 @@ struct Workspace: View {
             Spacer(minLength:8)
             Button { model.choose() } label: { Label("打开",systemImage:"folder") }
                 .buttonStyle(ToolButton()).help("打开图片或视频  ⌘O")
+            Button { model.editingText = true } label: {
+                Label(model.isText ? "编辑文本" : "输入文本",systemImage:"square.and.pencil")
+            }
+            .buttonStyle(ToolButton()).help("将文字转换成字符画  ⌘T")
             Button { model.copy() } label: { Label("复制文字",systemImage:"doc.on.doc") }
                 .buttonStyle(ToolButton()).disabled(model.preview == nil).help("复制当前帧的字符画  ⇧⌘C")
+            Button { model.copy(markdown:true) } label: { Label("复制MD",systemImage:"chevron.left.forwardslash.chevron.right") }
+                .buttonStyle(ToolButton()).disabled(model.preview == nil).help("复制为 Markdown 代码块  ⌥⌘C")
             Menu {
                 ForEach(ExportKind.allCases) { kind in
                     if !kind.needsMotion || model.isMovie {
@@ -142,9 +198,9 @@ struct Workspace: View {
         let badge = result ? "\(art?.cols ?? 0) × \(art?.rows ?? 0) 字符" : (model.info?.size ?? "")
         return VStack(spacing:10) {
             HStack(spacing:8) {
-                Image(systemName:result ? "circle.grid.3x3.fill":"photo.on.rectangle")
+                Image(systemName:result ? "circle.grid.3x3.fill" : (model.isText ? "text.alignleft" : "photo.on.rectangle"))
                     .font(.system(size:14,weight:.medium)).foregroundStyle(result ? Color.dfAccent:.dfDim)
-                Text(result ? "字符预览":"原始素材").font(.system(size:14,weight:.semibold))
+                Text(result ? "字符预览" : (model.isText ? "原始文本" : "原始素材")).font(.system(size:14,weight:.semibold))
                 Spacer()
                 Text(badge).font(.system(size:12,weight:.regular,design:.monospaced)).foregroundStyle(Color.dfDim)
                 if result {
@@ -170,8 +226,12 @@ struct Workspace: View {
             .contextMenu {
                 if result {
                     Button("复制文字") { model.copy() }
+                    Button("复制MD") { model.copy(markdown:true) }
                     Button("保存为 PNG…") { model.save(.png) }
-                } else { Button("打开其他素材…") { model.choose() } }
+                } else {
+                    if model.isText { Button("编辑文本…") { model.editingText = true } }
+                    Button("打开其他素材…") { model.choose() }
+                }
             }
         }.frame(maxWidth:.infinity)
     }
@@ -213,8 +273,8 @@ struct Workspace: View {
                         .foregroundStyle(model.loop ? Color.dfAccent : .dfDim).frame(width:26,height:28)
                 }.buttonStyle(.plain).help(model.loop ? "关闭循环":"开启循环")
             } else {
-                Image(systemName:"photo").foregroundStyle(Color.dfDim)
-                Text("静态图片").foregroundStyle(Color.dfDim)
+                Image(systemName:model.isText ? "text.alignleft" : "photo").foregroundStyle(Color.dfDim)
+                Text(model.isText ? "文本素材" : "静态图片").foregroundStyle(Color.dfDim)
                 Spacer()
                 Text("双击画面可切换预览大小").foregroundStyle(Color.dfDim)
             }
@@ -243,6 +303,42 @@ struct Workspace: View {
             }
             Scrubber(value:value,limits:range,title:label)
         }.frame(maxWidth:.infinity)
+    }
+    private func dimension(_ label: String, _ range: ClosedRange<Int>, _ value: Binding<Int>) -> some View {
+        VStack(spacing:8) {
+            HStack(spacing:4) {
+                Text(label).font(.system(size:13,weight:.medium))
+                Spacer(minLength:0)
+                Text("\(value.wrappedValue)").font(.system(size:12,design:.monospaced))
+                    .foregroundStyle(Color.dfAccent)
+                Stepper(label,value:value,in:range)
+                    .labelsHidden().controlSize(.mini).fixedSize()
+            }
+            Scrubber(value:Binding(get:{ Double(value.wrappedValue) },
+                                   set:{ value.wrappedValue = Int($0.rounded()) }),
+                     limits:Double(range.lowerBound)...Double(range.upperBound),title:label)
+                .disabled(range.lowerBound == range.upperBound)
+        }.frame(minWidth:104,maxWidth:.infinity)
+    }
+    @ViewBuilder private var gridControls: some View {
+        let grid = model.settings.grid
+        dimension("字符列数",grid.columnRange,Binding(get:{ model.settings.grid.columns },
+                                                set:{ model.settings.grid.setColumns($0) }))
+        Button { model.settings.grid.toggleLink() } label: {
+            VStack(spacing:4) {
+                Image(systemName:grid.linked ? "lock.fill":"lock.open")
+                    .font(.system(size:13,weight:.medium))
+                Text(grid.linked ? "联动" : "独立").font(.system(size:11))
+            }
+            .foregroundStyle(grid.linked ? Color.dfAccent : Color.dfDim)
+            .frame(width:38,height:46)
+            .background(grid.linked ? Color.dfAccent.opacity(0.12) : Color.dfKey,in:RoundedRectangle(cornerRadius:8))
+        }
+        .buttonStyle(.plain)
+        .help(grid.linked ? "按素材比例联动，点击可独立设置行列" : "点击按当前列数恢复素材比例")
+        .accessibilityLabel(grid.linked ? "解除行列联动" : "恢复行列联动")
+        dimension("字符行数",grid.rowRange,Binding(get:{ model.settings.grid.rows },
+                                             set:{ model.settings.grid.setRows($0) }))
     }
     private var controls: some View {
         VStack(spacing:17) {
@@ -278,7 +374,7 @@ struct Workspace: View {
                 }.buttonStyle(.plain).foregroundStyle(Color.dfDim)
             }
             Rectangle().fill(Color.dfLine).frame(height:1)
-            HStack(alignment:.center,spacing:25) {
+            HStack(alignment:.center,spacing:18) {
                 VStack(alignment:.leading,spacing:7) {
                     Text("处理方式").font(.system(size:13,weight:.medium))
                     HStack(spacing:2) {
@@ -287,8 +383,7 @@ struct Workspace: View {
                         }
                     }.padding(2).background(Color.dfBase,in:RoundedRectangle(cornerRadius:9))
                 }
-                numeric("字符列数","\(model.settings.columns)",Binding(get:{Double(model.settings.columns)},
-                    set:{model.settings.columns=Int($0.rounded())}),8...160)
+                gridControls
                 numeric("亮度阈值","\(model.settings.threshold)",Binding(get:{Double(model.settings.threshold)},
                     set:{model.settings.threshold=Int($0.rounded())}),1...255)
                 numeric("对比度",String(format:"%.2f×",model.settings.contrast),$model.settings.contrast,0.25...3)
@@ -366,7 +461,10 @@ struct Workspace: View {
             model.open(file)
             return true
         } isTargeted: { targeted=$0 }
-        .task(id:"\(model.title) \(model.playing) \(model.speed)") { await model.playLoop() }
+        .task(id:"\(model.title) \(model.playing) \(model.speed) \(model.editingText)") { await model.playLoop() }
+        .sheet(isPresented:$model.editingText) {
+            TextInputSheet(model:model, text:model.info?.text ?? "")
+        }
         .alert("DotFrame",isPresented:Binding(get:{model.failure != nil},set:{if !$0 { model.failure=nil }})) {
             Button("好") { model.failure=nil }
         } message: { Text(model.failure ?? "") }

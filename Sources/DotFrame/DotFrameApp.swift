@@ -20,7 +20,11 @@ struct DotFrameApp: App {
         .commands {
             CommandGroup(replacing:.newItem) {
                 Button("打开素材…") { model.choose() }.keyboardShortcut("o")
+                Button(model.isText ? "编辑文本…" : "输入文本…") { model.editingText = true }
+                    .keyboardShortcut("t").disabled(model.editingText || model.loading)
                 Button("复制字符画") { model.copy() }.keyboardShortcut("c",modifiers:[.command,.shift])
+                Button("复制MD") { model.copy(markdown:true) }.keyboardShortcut("c",modifiers:[.command,.option])
+                    .disabled(model.preview == nil)
                 Button("保存文本…") { model.save(.txt) }.keyboardShortcut("s")
                     .disabled(model.preview == nil || model.progress != nil)
             }

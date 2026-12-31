@@ -111,7 +111,9 @@ struct Exporter {
             CGImageDestinationAddImage(dest,try current.image(),nil)
             guard CGImageDestinationFinalize(dest) else { throw DFError.message("PNG 写入失败。") }
         case .gif, .mp4, .html:
-            let media = try await Media(url:info.url)
+            // A static HTML document embeds the exact preview, including in-memory text.
+            var media: Media?
+            if info.moving, let url = info.url { media = try await Media(url:url) }
             var movie: MovieWriter?
             var gif: CGImageDestination?
             var web: FileHandle?
@@ -128,7 +130,7 @@ struct Exporter {
             }
             for n in 0..<info.count {
                 try Task.checkCancellation()
-                let art = try await media.artwork(n,settings:settings)
+                let art = try await media?.artwork(n,settings:settings) ?? current
                 if let web {
                     let json = String(decoding:try JSONEncoder().encode(art.lines.joined(separator:"\n")),as:UTF8.self)
                     let escaped = json.replacingOccurrences(of:"<",with:"\\u003c")

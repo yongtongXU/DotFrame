@@ -27,10 +27,58 @@ enum Ink: Int, CaseIterable, Identifiable, Sendable {
         }
     }
 }
+
+// Use the source ratio to avoid rounding drift between slider adjustments.
+struct CharacterGrid: Equatable, Sendable {
+    static let maxColumns = 160
+    static let maxRows = 200
+    private let aspect: Double
+    private(set) var columns = 48
+    private(set) var rows = 1
+    private(set) var linked = true
+
+    init(aspect: Double, columns: Int) {
+        self.aspect = aspect
+        setColumns(columns)
+    }
+
+    var columnRange: ClosedRange<Int> {
+        let limit = max(1, Int((Double(Self.maxRows) + 0.5).nextDown / aspect))
+        return min(8, limit)...(linked ? min(Self.maxColumns, limit) : Self.maxColumns)
+    }
+    var rowRange: ClosedRange<Int> {
+        guard linked else { return 1...Self.maxRows }
+        return height(for:columnRange.lowerBound)...height(for:columnRange.upperBound)
+    }
+    private func height(for width: Int) -> Int {
+        min(Self.maxRows, max(1, Int((Double(width) * aspect).rounded())))
+    }
+    mutating func setColumns(_ value: Int) {
+        columns = min(columnRange.upperBound, max(columnRange.lowerBound, value))
+        if linked { rows = height(for:columns) }
+    }
+    mutating func setRows(_ value: Int) {
+        rows = min(rowRange.upperBound, max(rowRange.lowerBound, value))
+        if linked {
+            let width = Int((Double(rows) / aspect).rounded())
+            columns = min(columnRange.upperBound, max(columnRange.lowerBound, width))
+        }
+    }
+    mutating func toggleLink() {
+        linked.toggle()
+        if linked { setColumns(columns) }
+    }
+    mutating func reuseSize(from previous: CharacterGrid) {
+        linked = previous.linked
+        setColumns(previous.columns)
+        if !linked { setRows(previous.rows) }
+    }
+}
+
 struct Settings: Equatable, Sendable {
     var style = GlyphStyle.braille
     var mode = Treatment.solid
-    var columns = 48
+    var grid = CharacterGrid(aspect:0.6,columns:48)
     var threshold = 128
     var contrast = 1.0
     var inverse = false
@@ -155,8 +203,7 @@ struct Luma: Sendable {
     }
 
     func convert(_ s: Settings) -> Artwork {
-        let cols = min(s.columns, max(1,Int(200.49/aspect)))
-        let rows = min(200,max(1,Int((Double(cols)*aspect).rounded())))
+        let cols = s.grid.columns, rows = s.grid.rows
         let braille = s.style == .braille
         let w = cols*(braille ? 2 : 1), h = rows*(braille ? 4 : 1)
         var a = sample(w, h)
@@ -214,6 +261,17 @@ struct Artwork: Sendable {
     let bits: [UInt8]
     let ink: Ink
     var text: String { lines.joined(separator: "\n") + "\n" }
+    var markdown: String {
+        let body = text
+        // Custom ramps can produce a row of backticks inside the code block.
+        var length = 3, run = 0
+        for byte in body.utf8 {
+            run = byte == 0x60 ? run + 1 : 0
+            length = max(length, run + 1)
+        }
+        let fence = String(repeating:"`", count:length)
+        return "\(fence)text\n\(body)\(fence)\n"
+    }
     var nativeSize: CGSize { CGSize(width: cols*18+36, height: rows*30+36) }
 
     func image(limit: Int = 3200) throws -> CGImage {

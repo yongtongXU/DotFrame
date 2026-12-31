@@ -12,6 +12,8 @@ final class Studio: ObservableObject {
     @Published var speed = 1.0
     @Published var frame = 0
     @Published var expanded = false
+    @Published var editingText = false
+    @Published var textError: String?
     @Published var settings = Settings() {
         didSet { if settings != oldValue { render() } }
     }
@@ -29,7 +31,11 @@ final class Studio: ObservableObject {
     var lastFrame: Int { max(0,(info?.count ?? 1)-1) }
     var isMovie: Bool { info?.moving == true }
     var frameNumber: String { "\(frame+1) / \(lastFrame+1)" }
-    var title: String { info?.name ?? "选择素材" }
+    var isText: Bool { info?.text != nil }
+    var title: String {
+        if info?.url == Self.sample(false) { return "哔哩哔哩 2233" }
+        return info?.name ?? "选择素材"
+    }
 
     static func sample(_ video: Bool) -> URL {
         let filename = video ? "招手猫.mp4" : "reference.png"
@@ -60,34 +66,61 @@ final class Studio: ObservableObject {
         }
     }
     func open(_ url: URL) {
+        load(.file(url))
+    }
+    func openText(_ text: String) {
+        textError = nil
+        load(.text(text))
+    }
+    private func load(_ input: MediaInfo.Input) {
         opening?.cancel()
         drawing?.cancel()
         drawing = nil
         revision += 1
+        let wasPlaying = playing
         playing = false
         loading = true
         failure = nil
         toast = ""
         opening = Task { [weak self] in
             do {
-                let source = try await Media(url:url)
-                let initial = try await source.defaults()
-                let result = try await source.preview(0,settings:initial)
+                let source: Media
+                switch input {
+                case .file(let url): source = try await Media(url:url)
+                case .text(let text): source = try await Media(text:text)
+                }
+                let reference = source.info.url == Self.sample(false)
+                let initial = try await source.defaults(columns:reference ? 96 : nil)
                 guard let self, !Task.isCancelled else { return }
+                var options = initial
+                if isText, source.info.text != nil {
+                    options = settings
+                    options.grid = initial.grid
+                    if settings.grid != defaults.grid { options.grid.reuseSize(from:settings.grid) }
+                }
+                let result = try await source.preview(0,settings:options)
+                guard !Task.isCancelled else { return }
                 media = nil
                 defaults = initial
-                settings = initial
+                settings = options
                 media = source
                 info = source.info
                 preview = result
+                lastExport = nil
                 frame = 0
                 expanded = false
+                editingText = false
                 loading = false
                 playing = source.info.moving
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.loading = false
-                self?.failure = error.localizedDescription
+                self?.playing = wasPlaying
+                if case .text = input, self?.editingText == true {
+                    self?.textError = error.localizedDescription
+                } else {
+                    self?.failure = error.localizedDescription
+                }
             }
         }
     }
@@ -130,7 +163,7 @@ final class Studio: ObservableObject {
         playing.toggle()
     }
     func playLoop() async {
-        guard let info, playing else { return }
+        guard let info, playing, !editingText else { return }
         let start = ContinuousClock.now
         let first = frame
         let hz = Double(info.fps)*speed
@@ -146,11 +179,13 @@ final class Studio: ObservableObject {
             render()
         }
     }
-    func copy() {
+    func copy(markdown: Bool = false, to pasteboard: NSPasteboard = .general) {
         guard let result = preview else { return }
-        NSPasteboard.general.clearContents()
-        if NSPasteboard.general.setString(result.art.text,forType:.string) {
-            notify("已复制 \(result.art.cols) × \(result.art.rows) 的字符画")
+        let content = markdown ? result.art.markdown : result.art.text
+        pasteboard.clearContents()
+        if pasteboard.setString(content,forType:.string) {
+            let format = markdown ? "Markdown 代码块" : "字符画"
+            notify("已复制 \(result.art.cols) × \(result.art.rows) 的\(format)")
         } else { failure = "无法写入剪贴板。" }
     }
     func notify(_ message: String) {
@@ -169,13 +204,14 @@ final class Studio: ObservableObject {
         let dialog = NSSavePanel()
         dialog.allowedContentTypes = [kind.type]
         dialog.canCreateDirectories = true
-        dialog.nameFieldStringValue = info.url.deletingPathExtension().lastPathComponent+"-点阵."+kind.rawValue
+        let filename = info.url?.deletingPathExtension().lastPathComponent ?? "文本"
+        dialog.nameFieldStringValue = filename + "-点阵." + kind.rawValue
         dialog.title = kind.name
         dialog.begin { [weak self] response in
             guard let self else { return }
-            if self.info?.url == info.url { self.playing = resume }
+            if self.info?.input == info.input { self.playing = resume }
             guard response == .OK, let url = dialog.url else { return }
-            guard url.resolvingSymlinksInPath() != info.url.resolvingSymlinksInPath() else {
+            guard url.resolvingSymlinksInPath() != info.url?.resolvingSymlinksInPath() else {
                 self.failure = "请选择与源文件不同的名称。"; return
             }
             self.export(info:info,art:art,settings:cfg,kind:kind,url:url)

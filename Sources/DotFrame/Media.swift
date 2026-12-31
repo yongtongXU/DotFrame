@@ -4,14 +4,26 @@ import AVFoundation
 import UniformTypeIdentifiers
 
 struct MediaInfo: Sendable {
-    let url: URL
+    enum Input: Sendable, Equatable {
+        case file(URL)
+        case text(String)
+    }
+    let input: Input
     let width, height: Int
     let duration: Double
     let fps: Int
+    var url: URL? {
+        if case .file(let url) = input { return url }
+        return nil
+    }
+    var text: String? {
+        if case .text(let value) = input { return value }
+        return nil
+    }
     var moving: Bool { duration > 0 }
     var count: Int { max(1, Int((duration * Double(fps)).rounded(.up))) }
     var size: String { "\(width) × \(height)" }
-    var name: String { url.lastPathComponent }
+    var name: String { url?.lastPathComponent ?? "文本素材" }
 }
 
 struct Preview: Sendable {
@@ -25,12 +37,22 @@ struct Preview: Sendable {
 // At most a small window of decoded images is retained, even for long films.
 actor Media {
     let info: MediaInfo
-    private let source: CGImageSource?
-    private let generator: AVAssetImageGenerator?
-    private let ends: [Double]
+    private enum Decoder {
+        case raster(CGImage)
+        case image(CGImageSource, ends: [Double])
+        case video(AVAssetImageGenerator)
+    }
+    private let decoder: Decoder
     private let cache = NSCache<NSNumber, CGImage>()
     private var firstPolarity: Bool?
     private var last: (Int,CGImage,Luma)?
+
+    init(text: String) async throws {
+        let image = try TextSource.render(text)
+        info = MediaInfo(input:.text(text),width:image.width,height:image.height,duration:0,fps:12)
+        decoder = .raster(image)
+        firstPolarity = false
+    }
 
     init(url: URL) async throws {
         guard url.isFileURL, FileManager.default.isReadableFile(atPath: url.path) else {
@@ -57,8 +79,8 @@ actor Media {
                     stops.append(time)
                 }
             }
-            info = MediaInfo(url:url,width:w,height:h,duration:stops.last ?? 0,fps:12)
-            source = src; generator = nil; ends = stops
+            info = MediaInfo(input:.file(url),width:w,height:h,duration:stops.last ?? 0,fps:12)
+            decoder = .image(src, ends:stops)
         } else {
             let asset = AVURLAsset(url:url)
             guard let track = try await asset.loadTracks(withMediaType:.video).first else {
@@ -71,13 +93,13 @@ actor Media {
             guard duration.isFinite, duration > 0, duration < 1e8 else {
                 throw DFError.message("无法读取视频时长。")
             }
-            info = MediaInfo(url:url,width:Int(abs(display.width)),height:Int(abs(display.height)),duration:duration,fps:12)
+            info = MediaInfo(input:.file(url),width:Int(abs(display.width)),height:Int(abs(display.height)),duration:duration,fps:12)
             let gen = AVAssetImageGenerator(asset:asset)
             gen.appliesPreferredTrackTransform = true
             gen.maximumSize = CGSize(width:1280,height:1280)
             gen.requestedTimeToleranceBefore = .zero
             gen.requestedTimeToleranceAfter = .zero
-            generator = gen; source = nil; ends = []
+            decoder = .video(gen)
         }
         cache.totalCostLimit = 96*1024*1024
         cache.countLimit = 100
@@ -87,7 +109,10 @@ actor Media {
         let key = NSNumber(value:index)
         if let image = cache.object(forKey:key) { return image }
         let image: CGImage
-        if let src = source {
+        switch decoder {
+        case .raster(let image):
+            return image
+        case .image(let src, let ends):
             let target = Double(index)/Double(info.fps)
             let page = ends.isEmpty ? 0 : ends.firstIndex { $0 > target } ?? (ends.count-1)
             let opts: [CFString:Any] = [
@@ -99,11 +124,11 @@ actor Media {
                 throw DFError.message("无法解码这张图片。")
             }
             image = result
-        } else if let gen = generator {
+        case .video(let gen):
             let time = CMTime(value:Int64(index),timescale:Int32(info.fps))
             let frame = try await gen.image(at:time)
             image = frame.image
-        } else { throw DFError.message("未选择素材。") }
+        }
         cache.setObject(image,forKey:key,cost:image.bytesPerRow*image.height)
         return image
     }
@@ -111,15 +136,16 @@ actor Media {
     private func frame(_ index: Int) async throws -> (CGImage,Luma) {
         if let (id,img,y) = last, id == index { return (img,y) }
         let img = try await decode(index)
-        let gray = try Luma(img,polarity:firstPolarity,findGrid:!info.moving)
+        let gray = try Luma(img,polarity:firstPolarity,findGrid:!info.moving && info.text == nil)
         if firstPolarity == nil { firstPolarity = gray.lightBackground }
         last = (index,img,gray)
         return (img,gray)
     }
-    func defaults() async throws -> Settings {
+    func defaults(columns: Int? = nil) async throws -> Settings {
         let (_,y) = try await frame(0)
         var s = Settings()
-        s.columns = y.defaultWidth
+        let width = info.text == nil ? y.defaultWidth : max(32, y.width / 8)
+        s.grid = CharacterGrid(aspect:y.aspect, columns:columns ?? width)
         return s
     }
     func preview(_ index: Int, settings: Settings) async throws -> Preview {

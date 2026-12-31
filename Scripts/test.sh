@@ -7,5 +7,5 @@ fi
 tmp="${BUILD_DIR:-$PWD/.build/native}"
 mkdir -p "$tmp/Cache"
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macosx14" -O -module-cache-path "$tmp/Cache" \
-  Sources/DotFrame/{Art,Media,Export}.swift Tests/Smoke.swift -o "$tmp/DotFrameTests"
+  Sources/DotFrame/{Art,TextSource,Media,Export,Studio}.swift Tests/Smoke.swift -o "$tmp/DotFrameTests"
 "$tmp/DotFrameTests" "$tmp/Artifacts"
