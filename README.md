@@ -30,7 +30,9 @@ DotFrame 是一款适用于 macOS 14 及以上版本的字符画工具。输入�
 
 ## 如何使用
 
-如果你已有通用版应用包，解压后将 `DotFrame.app` 拖到「应用程序」文件夹，双击打开。通用版支持 Apple 芯片和 Intel 处理器，采用临时签名，未经 Apple 公证。如果 macOS 阻止打开，或你下载的是仓库源码，请先[从源码构建](#如何构建)。
+从 [GitHub Releases](https://github.com/yongtongXU/DotFrame/releases/latest) 下载文件名以 `-macOS-Universal.zip` 结尾的应用包。解压后将 `DotFrame.app` 拖到「应用程序」文件夹，双击打开。
+
+通用版支持 Apple 芯片和 Intel 处理器，采用临时签名，未经 Apple 公证。如果 macOS 阻止打开，或你下载的是仓库源码，请先[从源码构建](#如何构建)。
 
 ### 1. 输入文本或打开素材
 
